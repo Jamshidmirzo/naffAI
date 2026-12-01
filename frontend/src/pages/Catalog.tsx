@@ -111,6 +111,66 @@ function fmtPrice(v: string | number): string {
   return n.toLocaleString("ru-RU").replace(/,/g, " ");
 }
 
+// Brands are typed by hand ("Apple" / "APPLE" / "iPhone", "Tecno Spark"),
+// so the filter groups them by a normalised key.
+function brandKey(p: Phone): string {
+  const first = (p.brand || "").trim().split(/\s+/)[0].toLowerCase();
+  return first === "iphone" ? "apple" : first;
+}
+
+function brandLabel(key: string): string {
+  return key.length <= 3 ? key.toUpperCase() : key[0].toUpperCase() + key.slice(1);
+}
+
+function isUsed(p: Phone): boolean {
+  return /b\/u/i.test(p.model_name);
+}
+
+function monthly12(p: Phone): number | null {
+  return p.installment_preview?.find((r) => r.months === 12)?.monthly ?? null;
+}
+
+const MONTHLY_STEP = 50_000;
+
+function toggle<T>(list: T[], v: T): T[] {
+  return list.includes(v) ? list.filter((x) => x !== v) : [...list, v];
+}
+
+function FilterChips<T extends string | number>({
+  label,
+  options,
+  value,
+  onChange,
+  render,
+}: {
+  label: string;
+  options: T[];
+  value: T[];
+  onChange: (v: T[]) => void;
+  render: (v: T) => string;
+}) {
+  if (options.length === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <span className="text-[12px] text-muted mr-1">{label}</span>
+      {options.map((o) => (
+        <button
+          key={String(o)}
+          type="button"
+          onClick={() => onChange(toggle(value, o))}
+          className={`px-3 py-1 rounded-full border text-[12px] transition ${
+            value.includes(o)
+              ? "border-[var(--accent)] bg-[var(--accent-pale-bg,rgba(228,87,27,0.12))] font-medium"
+              : "border-[var(--border,rgba(0,0,0,0.12))] text-muted"
+          }`}
+        >
+          {render(o)}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /**
  * Product card image block: main image + thumbnail strip.
  *
@@ -202,6 +262,11 @@ export default function Catalog() {
   ]);
   const [search, setSearch] = useState("");
   const [stockFilter, setStockFilter] = useState<"" | "available" | "on_order" | "out">("");
+  const [brands, setBrands] = useState<string[]>([]);
+  const [conditions, setConditions] = useState<("new" | "used")[]>([]);
+  const [rams, setRams] = useState<number[]>([]);
+  const [storages, setStorages] = useState<number[]>([]);
+  const [maxMonthly, setMaxMonthly] = useState<number | null>(null);
   const [editing, setEditing] = useState<PhoneDraft | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [copying, setCopying] = useState<{
@@ -397,7 +462,43 @@ export default function Catalog() {
     setEditingId(p.id);
   };
 
-  const filtered = phones.data || [];
+  const all = phones.data || [];
+  const facets = useMemo(() => {
+    const uniq = <T,>(xs: (T | null)[]) => [...new Set(xs.filter((x): x is T => x != null))];
+    const monthlies = all.map(monthly12).filter((m): m is number => m != null);
+    return {
+      brands: uniq(all.map(brandKey).filter(Boolean)).sort(),
+      rams: uniq(all.map((p) => p.ram_gb)).sort((a, b) => a - b),
+      storages: uniq(all.map((p) => p.storage_gb)).sort((a, b) => a - b),
+      maxMonthly: monthlies.length
+        ? Math.ceil(Math.max(...monthlies) / MONTHLY_STEP) * MONTHLY_STEP
+        : null,
+    };
+  }, [all]);
+  const filtered = all.filter((p) => {
+    if (brands.length && !brands.includes(brandKey(p))) return false;
+    if (conditions.length && !conditions.includes(isUsed(p) ? "used" : "new")) return false;
+    if (rams.length && !(p.ram_gb != null && rams.includes(p.ram_gb))) return false;
+    if (storages.length && !(p.storage_gb != null && storages.includes(p.storage_gb))) return false;
+    if (maxMonthly != null) {
+      const m = monthly12(p);
+      if (m != null && m > maxMonthly) return false;
+    }
+    return true;
+  });
+  const hasFilters =
+    brands.length > 0 ||
+    conditions.length > 0 ||
+    rams.length > 0 ||
+    storages.length > 0 ||
+    maxMonthly != null;
+  const resetFilters = () => {
+    setBrands([]);
+    setConditions([]);
+    setRams([]);
+    setStorages([]);
+    setMaxMonthly(null);
+  };
 
   return (
     <div className="max-w-6xl space-y-4">
@@ -433,6 +534,73 @@ export default function Catalog() {
           </button>
         )}
       </div>
+
+      {all.length > 0 && (
+        <div className="nf-card p-3 space-y-2.5">
+          <FilterChips
+            label={t("catalog.f_brand")}
+            options={facets.brands}
+            value={brands}
+            onChange={setBrands}
+            render={brandLabel}
+          />
+          <FilterChips
+            label={t("catalog.f_condition")}
+            options={["new", "used"] as ("new" | "used")[]}
+            value={conditions}
+            onChange={setConditions}
+            render={(c) => t(c === "new" ? "catalog.f_new" : "catalog.f_used")}
+          />
+          <FilterChips
+            label={t("catalog.f_ram")}
+            options={facets.rams}
+            value={rams}
+            onChange={setRams}
+            render={(v) => `${v} GB`}
+          />
+          <FilterChips
+            label={t("catalog.f_storage")}
+            options={facets.storages}
+            value={storages}
+            onChange={setStorages}
+            render={(v) => (v >= 1024 ? `${v / 1024} TB` : `${v} GB`)}
+          />
+          {facets.maxMonthly != null && (
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-[12px] text-muted">
+                {t("catalog.f_monthly")}{" "}
+                <span className="font-semibold text-[var(--text,inherit)]">
+                  {fmtPrice(maxMonthly ?? facets.maxMonthly)}
+                </span>{" "}
+                {t("catalog.f_sum")}
+              </span>
+              <input
+                type="range"
+                className="flex-1 min-w-[180px] accent-[var(--accent)]"
+                min={MONTHLY_STEP}
+                max={facets.maxMonthly}
+                step={MONTHLY_STEP}
+                value={maxMonthly ?? facets.maxMonthly}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setMaxMonthly(v >= (facets.maxMonthly ?? 0) ? null : v);
+                }}
+              />
+            </div>
+          )}
+          <div className="flex items-center justify-between text-[12px] text-muted">
+            <span>
+              <span className="font-semibold text-[var(--text,inherit)]">{filtered.length}</span>{" "}
+              {t("catalog.f_count")}
+            </span>
+            {hasFilters && (
+              <button type="button" className="underline" onClick={resetFilters}>
+                {t("catalog.f_reset")}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {phones.isLoading && <div className="text-muted">{t("common.loading")}</div>}
       {!phones.isLoading && filtered.length === 0 && (
