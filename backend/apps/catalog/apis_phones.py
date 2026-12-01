@@ -14,6 +14,7 @@ import re
 from django.db import transaction
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
@@ -225,8 +226,16 @@ class PhoneModelSerializer(serializers.ModelSerializer):
         return instance
 
 
+class PhoneCatalogPagination(LimitOffsetPagination):
+    # /catalog and /calculator fetch the list in one request without
+    # limit/offset; the default 25 silently hid every phone after the 25th.
+    default_limit = 1000
+    max_limit = 1000
+
+
 class PhoneModelViewSet(viewsets.ModelViewSet):
     permission_classes = [WritesManager]
+    pagination_class = PhoneCatalogPagination
     parser_classes = [JSONParser, MultiPartParser, FormParser]
     serializer_class = PhoneModelSerializer
 

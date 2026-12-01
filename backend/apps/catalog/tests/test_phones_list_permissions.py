@@ -149,3 +149,15 @@ def test_tl_can_write_phone(api_client, tl_user):
 def test_anonymous_denied(api_client, phone):
     r = api_client.get("/api/catalog/phones/")
     assert r.status_code in (401, 403)
+
+
+def test_list_returns_whole_catalog_without_limit(api_client, op_user):
+    # Catalog/Calculator pages request the list once, without limit/offset.
+    PhoneModel.objects.bulk_create(
+        PhoneModel(brand="Brand", model_name=f"M{i}", price=1_000_000) for i in range(30)
+    )
+    api_client.force_authenticate(op_user)
+    r = api_client.get("/api/catalog/phones/")
+    assert r.status_code == 200
+    assert r.data["count"] == 30
+    assert len(r.data["results"]) == 30
